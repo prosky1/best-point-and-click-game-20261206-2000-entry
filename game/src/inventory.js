@@ -1,99 +1,75 @@
-// Inventory strip rendering and item-use selection.
-import { CANVAS_W, PALETTE, INVENTORY_BAR_Y, INVENTORY_SLOT_W, INVENTORY_SLOT_H, FONT_LABEL, FONT_SMALL } from './config.js';
+// Emberlight — the satchel: item definitions, pickup, and item-on-hotspot
+// use logic. Items are earned from the story (a poker by the fire, a crank
+// in a crate, oil under the table, a flint in the logbook), and each one
+// has exactly one sensible job.
+"use strict";
 
-export const ITEM_NAMES = {
-  'crank-handle': 'Brass Crank Handle',
-  'oil-flask': 'Oil Flask',
-  'coiled-rope': 'Coiled Rope'
+const ITEMS = {
+  poker:  { icon: "🗝️", glyph: "poker",  name: "Iron poker",   blurb: "A heavy iron poker from the cottage hearth. Good for prying." },
+  crank:  { icon: "⚙️", glyph: "crank",  name: "Brass crank",  blurb: "The winch crank, brass and salt-green. It fits the lamp winch." },
+  oilcan: { icon: "🛢️", glyph: "oilcan", name: "Oil can",      blurb: "A full can of lamp oil, heavy and sloshing." },
+  flint:  { icon: "🔥", glyph: "flint",  name: "Flint striker", blurb: "Odette's old flint striker, kept dry between the logbook's pages." }
 };
 
-export const ITEM_ICONS = {
-  'crank-handle': '⚙',
-  'oil-flask': '🧴',
-  'coiled-rope': '🪢'
+const Inventory = {
+  held: [],
+  selected: null,
+
+  give(id) { if (!this.held.includes(id)) this.held.push(id); },
+  has(id) { return this.held.includes(id); },
+  remove(id) { this.held = this.held.filter(x => x !== id); if (this.selected === id) this.selected = null; },
+  select(id) { this.selected = (this.selected === id) ? null : id; },
+
+  // Try using the selected item on a hotspot. Returns true when the pair
+  // means something; the engine handles walking and narration otherwise.
+  useOn(hotspotId) {
+    const item = this.selected;
+    if (!item) return false;
+    const pair = item + "->" + hotspotId;
+    const handlers = {
+      "poker->crate": () => {
+        if (Story.has("crateOpen")) { UI.say("Wren", "The crate is already open and empty."); return true; }
+        Story.set("crateOpen");
+        this.give("crank");
+        AudioFX.play("creak");
+        UI.say("Wren", "The poker bites under the rusted latch — crack! Inside, wrapped in oilcloth: the brass winch crank.");
+        UI.refreshInventory();
+        return true;
+      },
+      "crank->winch": () => {
+        if (Story.has("crankFitted")) { UI.say("Wren", "The crank is already seated on the winch."); return true; }
+        Story.set("crankFitted");
+        this.remove("crank");
+        AudioFX.play("clunk");
+        UI.say("Wren", "The crank slides onto the winch shaft with a satisfying clunk. Now turn it.");
+        UI.refreshInventory();
+        return true;
+      },
+      "oilcan->lens": () => {
+        if (!Story.has("lampRaised")) { UI.say("Wren", "The lamp sits too low in its cradle to fill. Raise it first."); return true; }
+        if (Story.has("lampOiled")) { UI.say("Wren", "The reservoir is already full to the brim."); return true; }
+        Story.set("lampOiled");
+        this.remove("oilcan");
+        AudioFX.play("pour");
+        UI.say("Wren", "Oil glugs into the reservoir until the wick drinks its fill. The lamp smells ready.");
+        UI.refreshInventory();
+        return true;
+      },
+      "flint->lens": () => {
+        if (!Story.has("lampRaised")) { UI.say("Wren", "No use striking sparks at a lamp still sunk in its cradle."); return true; }
+        if (!Story.has("lampOiled")) { UI.say("Wren", "A dry wick only smoulders. It needs oil first."); return true; }
+        Story.set("lampLit");
+        this.remove("flint");
+        AudioFX.play("flare");
+        UI.say("Wren", "One strike — two — the wick catches! Light floods the lens and spills out over the black water…");
+        UI.refreshInventory();
+        Engine.scheduleEnding();
+        return true;
+      }
+    };
+    if (handlers[pair]) { const done = handlers[pair](); this.selected = null; UI.refreshInventory(); return done; }
+    UI.say("Wren", "That doesn't belong there.");
+    this.selected = null; UI.refreshInventory();
+    return true;
+  }
 };
-
-export function inventorySlotRect(index) {
-  return { x: 20 + index * (INVENTORY_SLOT_W + 10), y: INVENTORY_BAR_Y + 4, w: INVENTORY_SLOT_W, h: INVENTORY_SLOT_H };
-}
-
-export function inventoryItemAt(state, x, y) {
-  for (let i = 0; i < state.inventory.length; i++) {
-    const r = inventorySlotRect(i);
-    if (x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h) return state.inventory[i];
-  }
-  return null;
-}
-
-export function selectInventoryItem(state, itemId) {
-  state.selectedItemId = state.selectedItemId === itemId ? null : itemId;
-}
-
-export function drawInventoryStrip(ctx, state) {
-  ctx.fillStyle = 'rgba(10,12,20,0.92)';
-  ctx.fillRect(0, INVENTORY_BAR_Y, CANVAS_W, 72);
-  ctx.strokeStyle = PALETTE.dialogBorder;
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(0, INVENTORY_BAR_Y);
-  ctx.lineTo(CANVAS_W, INVENTORY_BAR_Y);
-  ctx.stroke();
-  ctx.fillStyle = PALETTE.brassBright;
-  ctx.font = FONT_LABEL;
-  ctx.fillText('INVENTORY', 20, INVENTORY_BAR_Y - 10);
-  if (state.inventory.length === 0) {
-    ctx.fillStyle = 'rgba(242,231,201,0.6)';
-    ctx.font = FONT_SMALL;
-    ctx.fillText('(empty — pick up objects in the scene)', 20, INVENTORY_BAR_Y + 38);
-  }
-  state.inventory.forEach((itemId, i) => {
-    const r = inventorySlotRect(i);
-    const selected = state.selectedItemId === itemId;
-    const focused = state.inventoryFocusIndex === i;
-    ctx.fillStyle = selected ? 'rgba(217,164,65,0.35)' : 'rgba(42,56,84,0.9)';
-    ctx.fillRect(r.x, r.y, r.w, r.h);
-    ctx.strokeStyle = selected || focused ? PALETTE.brassBright : 'rgba(242,231,201,0.4)';
-    ctx.lineWidth = selected || focused ? 3 : 1.5;
-    ctx.strokeRect(r.x, r.y, r.w, r.h);
-    drawItemIcon(ctx, itemId, r.x + 16, r.y + 14);
-    ctx.fillStyle = PALETTE.paperCream;
-    ctx.font = FONT_SMALL;
-    ctx.fillText(ITEM_NAMES[itemId] || itemId, r.x + 44, r.y + 26);
-    ctx.fillText(selected ? 'SELECTED' : 'click to select', r.x + 44, r.y + 46);
-  });
-  if (state.selectedItemId) {
-    ctx.fillStyle = PALETTE.brassBright;
-    ctx.font = FONT_SMALL;
-    ctx.fillText('Using: ' + (ITEM_NAMES[state.selectedItemId] || state.selectedItemId) + ' — now click a hotspot', 620, INVENTORY_BAR_Y + 38);
-  }
-}
-
-function drawItemIcon(ctx, itemId, x, y) {
-  ctx.save();
-  ctx.translate(x, y);
-  if (itemId === 'crank-handle') {
-    ctx.strokeStyle = PALETTE.brass;
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(2, 22);
-    ctx.lineTo(22, 22);
-    ctx.lineTo(22, 8);
-    ctx.stroke();
-  } else if (itemId === 'oil-flask') {
-    ctx.fillStyle = '#7a9e7e';
-    ctx.fillRect(6, 8, 16, 20);
-    ctx.fillRect(11, 2, 6, 6);
-    ctx.fillStyle = PALETTE.brassBright;
-    ctx.fillRect(8, 16, 12, 10);
-  } else if (itemId === 'coiled-rope') {
-    ctx.strokeStyle = '#c9a86a';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.arc(14, 14, 11, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(14, 14, 5, 0, Math.PI * 2);
-    ctx.stroke();
-  }
-  ctx.restore();
-}

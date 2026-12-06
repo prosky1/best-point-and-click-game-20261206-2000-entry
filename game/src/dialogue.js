@@ -1,115 +1,40 @@
-// Branching dialogue trees. Mara the keeper remembers what the player has done.
-import { showMessage } from './state.js';
+// Emberlight — conversation. Odette, the retired keeper, is the heart of
+// the game: she explains the lamp's needs, and she REMEMBERS what Wren has
+// done — every milestone changes what she says next.
+"use strict";
 
-export function openDialogue(state, treeId) {
-  state.dialogue = { treeId, nodeId: 'start', choiceIndex: 0 };
-}
-
-export function closeDialogue(state) {
-  state.dialogue = null;
-}
-
-export function currentDialogueNode(state) {
-  if (!state.dialogue) return null;
-  return DIALOGUE_TREES[state.dialogue.treeId][state.dialogue.nodeId];
-}
-
-export function chooseDialogueOption(state, index, playSound) {
-  const node = currentDialogueNode(state);
-  if (!node || !node.choices || !node.choices[index]) return;
-  const choice = node.choices[index];
-  playSound('talk');
-  if (choice.effect) choice.effect(state, playSound);
-  if (choice.next === null) {
-    closeDialogue(state);
-  } else {
-    state.dialogue.nodeId = choice.next;
-    state.dialogue.choiceIndex = 0;
-  }
-}
-
-const DIALOGUE_TREES = {
-  mara: {
-    start: {
-      speaker: 'Mara the Keeper',
-      line: (state) => state.flags.metMara
-        ? 'Back again, keeper. The storm is rising — the lantern must burn tonight.'
-        : 'You must be the new relief keeper. I am Mara. The lantern has gone dark, and a ship is due at dusk.',
-      choices: [
-        { text: 'What happened to the lantern?', next: 'lantern-story' },
-        { text: 'Tell me about the ship.', next: 'ship-story' },
-        { text: 'I will light the lantern.', next: 'promise' }
-      ]
-    },
-    'lantern-story': {
-      speaker: 'Mara the Keeper',
-      line: () => 'The winch handle snapped off last winter, and the oil ran dry. The handle lies by the stair; the flask is in the Lamp Room.',
-      choices: [
-        { text: 'And the boathouse?', next: 'boathouse-story' },
-        { text: 'Understood. I will see to it.', next: null }
-      ]
-    },
-    'ship-story': {
-      speaker: 'Mara the Keeper',
-      line: () => 'The ferry Kestrel crosses at dusk. Without our light she cannot find the channel between the rocks.',
-      choices: [
-        { text: 'What is the harbour signal code?', next: 'signal-code' },
-        { text: 'I will light the lantern.', next: 'promise' }
-      ]
-    },
-    'boathouse-story': {
-      speaker: 'Mara the Keeper',
-      line: (state) => state.flags.lampLit
-        ? 'You lit the lantern! Take the boathouse key — launch the boat and guide the Kestrel in.'
-        : 'The boathouse stays locked until the lantern burns. Light it first, then I will give you the key.',
-      choices: [
-        {
-          text: 'Take the boathouse key.',
-          next: null,
-          effect: (state, playSound) => {
-            if (state.flags.lampLit) {
-              state.flags.boathouseUnlocked = true;
-              showMessage(state, 'Mara gives you the boathouse key. The Boathouse is open — walk right from the Landing.');
-              playSound('success');
-            } else {
-              showMessage(state, 'Mara shakes her head. Light the lantern first.');
-            }
-          }
-        },
-        { text: 'Not yet.', next: null }
-      ]
-    },
-    'signal-code': {
-      speaker: 'Mara the Keeper',
-      line: () => 'Two short flashes, one long. Every keeper on this coast knows it. I will teach it to you now.',
-      choices: [
-        {
-          text: 'Learn the signal code.',
-          next: null,
-          effect: (state, playSound) => {
-            state.flags.signalCodeKnown = true;
-            showMessage(state, 'You learn the signal code: two short, one long.');
-            playSound('success');
-          }
-        }
-      ]
-    },
-    promise: {
-      speaker: 'Mara the Keeper',
-      line: (state) => state.flags.metMara
-        ? 'Good. You remember the way: handle, oil, then crank and strike.'
-        : 'Good. Fit the handle, pour the oil, then crank the winch and strike the wick. Come back when it burns.',
-      choices: [
-        {
-          text: 'I will. (Leave)',
-          next: null,
-          effect: (state) => {
-            state.flags.metMara = true;
-            state.flags.heardStormWarning = true;
-            state.flags.maraTrust += 1;
-          }
-        }
-      ]
+const Dialogue = {
+  // Entry point when Wren clicks Odette. Picks the right conversation for
+  // the current story state, then offers branching choices.
+  talkToOdette() {
+    if (!Story.has("metOdette")) {
+      Story.set("metOdette");
+      UI.say("Odette", "Wren! There you are. The lamp's gone dark, child — and there's a ship feeling for this shore. Listen well, and do exactly as I say.", [
+        { text: "\"Tell me what the lamp needs.\"", then: () => this.explainLamp() },
+        { text: "\"Why did it go out?\"", then: () => this.whyDark() }
+      ]);
+      return;
     }
+    if (Story.has("lampLit")) { UI.say("Odette", "You did it, keeper. Forty years I tended that light, and tonight it was yours. I'm proud of you, Wren."); return; }
+    if (Story.has("lampRaised") && Story.has("lampOiled")) { UI.say("Odette", "Raised and oiled — I can smell it from here. Now strike the flint, child. Light her up."); return; }
+    if (Story.has("lampRaised")) { UI.say("Odette", "The lamp's up in the lens, good. Now she wants oil — there's a full can on the lamp-room shelf."); return; }
+    if (Story.has("crankFitted")) { UI.say("Odette", "Crank's on the winch? Then turn it, Wren — raise the lamp into the lens, notch by notch."); return; }
+    if (Inventory.has("crank")) { UI.say("Odette", "That's my crank! I knew the crate would keep it safe. Fit it to the winch in the lamp room, quick now."); return; }
+    if (Story.has("crateOpen")) { UI.say("Odette", "You opened the crate? Then the crank is yours. Up the tower with it, child."); return; }
+    if (Inventory.has("flint")) { UI.say("Odette", "You found my flint in the logbook — good eyes. The crank's in the boathouse crate. It'll want prying; take the poker by my fire."); return; }
+    this.explainLamp();
+  },
+
+  explainLamp() {
+    UI.say("Odette", "Three things, in order. Raise the lamp on its winch — but the crank snapped off years ago; the spare sleeps in the boathouse crate. Fill her with oil from the shelf can. Then strike her alight with my flint — it's tucked in the logbook, where it stays dry.", [
+      { text: "\"Raise, oil, light. I'm on it.\"", then: () => UI.say("Odette", "That's my keeper. Mind the shore path — the sea's in a temper tonight.") },
+      { text: "\"What if the ship reaches the rocks first?\"", then: () => UI.say("Odette", "Then we do what keepers have always done: we work faster, and we don't stop to be afraid. Go.") }
+    ]);
+  },
+
+  whyDark() {
+    UI.say("Odette", "Age, child. The winch crank snapped a decade back and I never had it mended — my shame, that. The lamp sank low, the wick drowned in its own oil, and tonight the storm finished the job.", [
+      { text: "\"Then we raise her again. Tell me how.\"", then: () => this.explainLamp() }
+    ]);
   }
 };
